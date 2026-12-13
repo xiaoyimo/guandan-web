@@ -91,8 +91,8 @@
   /* 手牌区 */
   #myArea{padding:10px 0 4px;display:flex;flex-direction:column;align-items:center;gap:10px}
   #myHand{
-    display:flex;justify-content:center;flex-wrap:nowrap;overflow:hidden;
-    min-height:118px;max-width:100%;padding:6px 4px;
+    display:flex;justify-content:center;flex-wrap:nowrap;overflow:visible;
+    min-height:118px;max-width:100%;padding:20px 4px 6px;
   }
   .card{
     width:var(--cw,64px);height:var(--ch,92px);border-radius:9px;background:var(--card);
@@ -191,6 +191,7 @@
     <div id="controls">
       <button class="btn primary" id="btnPlay">出牌</button>
       <button class="btn" id="btnPass">不出</button>
+      <button class="btn" id="btnOrganize">整理</button>
       <span class="tip" id="tip">轮到你出牌</span>
     </div>
   </div>
@@ -258,8 +259,9 @@ function analyze(cards){
     const suit=cards.find(c=>!c.wild)?.suit;
     if(suit && cards.every(c=>c.suit===suit||c.wild)){
       const vals=ranks.slice().sort((a,b)=>a-b);
-      if(straightMatch(vals, wilds.length))
-        return {type:'flush_straight', level:8, main:Math.max(...vals,14), cards:cards.slice()};
+      const top=straightTop(vals, wilds.length);
+      if(top)
+        return {type:'flush_straight', level:8, main:top, cards:cards.slice()};
     }
   }
 
@@ -293,40 +295,43 @@ function analyze(cards){
   // 顺子
   if(n===5){
     const vals=ranks.slice().sort((a,b)=>a-b);
-    if(straightMatch(vals, wilds.length))
-      return {type:'straight', level:1, main:Math.max(...vals,14), cards:cards.slice()};
+    const top=straightTop(vals, wilds.length);
+    if(top)
+      return {type:'straight', level:1, main:top, cards:cards.slice()};
   }
 
   // 连对（3 对及以上）
   if(n>=6 && n%2===0){
     const pairRanks=ranks.filter(r=>byRank[r].length>=2||byRank[r].length+wilds.length>=2);
-    if(doubleStraightMatch(pairRanks, wilds.length, n/2))
-      return {type:'double_straight', level:1, main:Math.max(...pairRanks), cards:cards.slice()};
+    const top=doubleStraightTop(pairRanks, wilds.length, n/2);
+    if(top)
+      return {type:'double_straight', level:1, main:top, cards:cards.slice()};
   }
 
   return null;
 }
 
-function straightMatch(vals, w){
+// 返回顺子匹配序列的末端点数（最大点），不匹配返回 null
+function straightTop(vals, w){
   for(let s=3;s<=10;s++){
     const need=[s,s+1,s+2,s+3,s+4];
     if(vals.every(v=>need.includes(v))){
       const missing=need.filter(v=>!vals.includes(v)).length;
-      if(missing<=w) return true;
+      if(missing<=w) return need[4];
     }
   }
-  return false;
+  return null;
 }
-function doubleStraightMatch(pairRanks, w, pairs){
+function doubleStraightTop(pairRanks, w, pairs){
   const vals=pairRanks.slice().sort((a,b)=>a-b);
   for(let s=3;s<=11;s++){
     const need=Array.from({length:pairs},(_,i)=>s+i);
     if(vals.every(v=>need.includes(v))){
       const missing=need.filter(v=>!vals.includes(v)).length;
-      if(missing<=w) return true;
+      if(missing<=w) return need[need.length-1];
     }
   }
-  return false;
+  return null;
 }
 
 // a 是否能压 b
@@ -589,6 +594,64 @@ function playerPass(){
   state.busy=false;
 }
 
+/* ===================== 一键整理 ===================== */
+function organizeHand(){
+  let pool=state.hands[0].slice();
+  const groups=[];
+
+  const rankMap=()=>{
+    const m={};
+    pool.forEach(c=>{(m[c.rank]=m[c.rank]||[]).push(c)});
+    return m;
+  };
+  const remove=cards=>{ pool=pool.filter(c=>!cards.includes(c)); };
+
+  // 炸弹：4 张及以上同点
+  let m=rankMap();
+  for(const r of Object.keys(m)){
+    if(m[r].length>=4){ groups.push({order:0,cards:m[r].slice()}); remove(m[r]); }
+  }
+  // 钢板（连对）：连续 3 对及以上，优先于顺子保留
+  for(let pairs=3;pairs<=5;pairs++){
+    for(let s=3;s+pairs-1<=14;s++){
+      const need=Array.from({length:pairs},(_,i)=>s+i);
+      m=rankMap();
+      if(need.every(v=>m[v]&&m[v].length>=2)){
+        const have=need.flatMap(v=>[m[v][0],m[v][1]]);
+        groups.push({order:1,cards:have}); remove(have);
+      }
+    }
+  }
+  // 顺子：连续 5 张
+  for(let s=3;s<=10;s++){
+    const need=[s,s+1,s+2,s+3,s+4];
+    m=rankMap();
+    if(need.every(v=>m[v]&&m[v].length>=1)){
+      const have=need.map(v=>m[v][0]);
+      groups.push({order:2,cards:have}); remove(have);
+    }
+  }
+  // 三张
+  m=rankMap();
+  for(const r of Object.keys(m)){
+    if(m[r].length===3){ groups.push({order:3,cards:m[r].slice()}); remove(m[r]); }
+  }
+  // 对子
+  m=rankMap();
+  for(const r of Object.keys(m)){
+    if(m[r].length===2){ groups.push({order:4,cards:m[r].slice()}); remove(m[r]); }
+  }
+  // 剩余单张（含百搭），按点数降序
+  if(pool.length){
+    groups.push({order:5,cards:pool.slice().sort((a,b)=>b.rank-a.rank||a.suit.localeCompare(b.suit))});
+  }
+
+  groups.sort((a,b)=>a.order-b.order);
+  state.hands[0]=groups.flatMap(g=>g.cards);
+  render();
+  logMsg('手牌已按炸弹、钢板、顺子、三张、对子、单张整理');
+}
+
 /* ===================== 渲染 ===================== */
 const $=id=>document.getElementById(id);
 
@@ -712,6 +775,7 @@ $('myHand').addEventListener('click', e=>{
 });
 $('btnPlay').onclick=playerPlay;
 $('btnPass').onclick=playerPass;
+$('btnOrganize').onclick=organizeHand;
 $('btnRestart').onclick=()=>{ $('modal').classList.remove('show'); newGame(); };
 $('btnAgain').onclick=()=>{ $('modal').classList.remove('show'); newGame(); };
 
